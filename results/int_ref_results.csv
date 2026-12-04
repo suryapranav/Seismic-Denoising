@@ -1,0 +1,4 @@
+time,snr,ckpt,mult_bits,snr_float,snr_int,diff
+2026-12-04T15:08:27,0,semiclean_snr+0_a0.1_t0.7_w8.pt,16,8.835,8.845,0.011
+2026-12-04T15:10:32,-5,semiclean_snr-5_a0.15_t0.7_w8.pt,16,4.639,4.677,0.038
+2026-12-04T15:12:36,5,semiclean_snr+5_a0.01_t0.7_w8.pt,16,10.735,10.703,-0.032

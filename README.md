@@ -17,9 +17,10 @@ Written from the paper; the authors' public code (github.com/YaserAlmasri/Noise_
 | | Find the knee (width 4, 2); confirm width 8 at −5 / +5 dB | done: knee between 8 and 4; width 8 holds at all noise levels |
 | | int8 quantization of width 8 (`04_quantize.py`) | done at 0 dB: lossless with int16 at 4 layers |
 | | Confirm quantized width 8 at −5 / +5 dB | done: lossless at all three noise levels |
-| 3 Deploy | Choose board and toolflow (hls4ml / FINN / hand-written HLS) | next |
-| 2 Compress | Narrower U-Net, int8 quantization, size/SNR table | |
-| 3 Deploy | CPU baseline on PYNQ ARM, then FPGA accelerator (hls4ml / FINN) | |
+| 3 Deploy | Choose board and toolflow | done: PYNQ-Z2, hand-written HLS engine run layer by layer ([design](docs/superpowers/specs/2026-12-04-pynq-z2-unet-accelerator-design.md)) |
+| | Integer export + bit-exact numpy reference (gate 1) | done: within 0.04 dB of float at all three noise levels |
+| | HLS engine, bit-exact in C simulation and co-simulation (gates 2, 3) | next |
+| | Vivado overlay; board demo notebook (gate 4) | |
 
 ## How to run
 
@@ -218,3 +219,32 @@ Simulated post-training quantization (`04_quantize.py`): per-channel symmetric w
 | +5 dB | 12.30 (best 10.58, open discrepancy) | 13.42 |
 | 0 dB | (done) | (done) |
 | −5 dB | (done) | 7.24 |
+
+## Phase 3: PYNQ-Z2 deployment
+
+Design: [docs/superpowers/specs/2026-12-04-pynq-z2-unet-accelerator-design.md](docs/superpowers/specs/2026-12-04-pynq-z2-unet-accelerator-design.md). Plan: [docs/superpowers/plans/2026-12-04-pynq-z2-unet-accelerator.md](docs/superpowers/plans/2026-12-04-pynq-z2-unet-accelerator.md).
+
+The width-8 checkpoints were retrained on MPS for deployment (the earlier CUDA ones were not kept): 4.64 / 8.83 / 10.73 dB at −5 / 0 / +5 dB, against 4.60 / 8.83 / 10.68 for the earlier runs.
+
+```bash
+pip install pytest && python -m pytest tests -q
+python fpga/export.py --ckpt checkpoints/semiclean_snr+0_a0.1_t0.7_w8.pt --snr 0 --out fpga/build/params_snr+0
+python fpga/eval_int_ref.py --params fpga/build/params_snr+0 --snr 0
+```
+
+### Gate 1: integer reference vs float (full test split, 1,484 traces)
+
+The integer model (`fpga/sw/int_ref.py`) computes exactly what the FPGA engine will:
+- int8 weights, per output channel
+- int16 activations at every layer, ranges at the true maximum over 1,280 noisy training inputs
+- int64 accumulation
+- a per-channel fixed-point multiplier and shift, with LeakyReLU folded in as a second multiplier for negative values
+- the two halves of each skip concatenation, which have different scales, folded into the weights
+
+| Input SNR | Float (numpy) | Integer | Change |
+|---|---|---|---|
+| −5 dB | 4.64 | **4.68** | +0.04 |
+| 0 dB | 8.83 | **8.85** | +0.01 |
+| +5 dB | 10.73 | **10.70** | −0.03 |
+
+All changes are within ±0.04 dB, inside the ±0.1 dB a different random seed would cause. Integer arithmetic adds about 0.01% error over a float model with the same int8 weights. Nearly all the small difference from float comes from weight rounding.
