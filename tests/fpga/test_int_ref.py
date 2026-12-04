@@ -114,3 +114,19 @@ def test_export_cli_smoke(tmp_path):
     p = load_params(tmp_path)
     assert len(p.layers) == 14
     assert (tmp_path / "float_params.npz").exists()
+
+
+def test_golden_saturating_trace_clamps():
+    from fpga.export import build_params, calibrate
+    from fpga.make_golden import saturating_input
+    torch.manual_seed(0)
+    model = UNet(width=8).eval()
+    rng = np.random.default_rng(0)
+    p = build_params(model, calibrate(model, rng.standard_normal((64, 2, 78, 78)).astype(np.float32)))
+    x_q = saturating_input(p, rng.standard_normal((1, 2, 78, 78)).astype(np.float32))
+    _, snaps = run_unet_int(p, x_q, keep=True)
+    _, again = run_unet_int(p, x_q, keep=True)
+    assert np.abs(x_q).max() == 32767
+    assert any(np.abs(s).max() == 32767 for s in snaps)
+    assert min(int(s.min()) for s in snaps) >= -32767
+    assert all(np.array_equal(a, b) for a, b in zip(snaps, again))
