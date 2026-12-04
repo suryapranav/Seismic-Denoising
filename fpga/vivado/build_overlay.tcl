@@ -1,0 +1,90 @@
+# Build the PYNQ-Z2 overlay: Zynq PS7 + unet_engine (HLS IP) -> unet.bit + unet.hwh.
+#   vivado -mode batch -source fpga/vivado/build_overlay.tcl
+# Run from the bundle / repository root after `vitis_hls -f fpga/hls/run_hls.tcl -tclargs all`.
+# Needs the PYNQ-Z2 board files (tul.com.tw:pynq-z2) installed in Vivado; see README.txt.
+set root [pwd]
+set summary "$root/fpga/build/hw_summary.txt"
+set ip_repo "$root/fpga/build/hls_proj/sol/impl/ip"
+set proj_dir "$root/fpga/build/vivado_proj"
+set out_dir "$root/fpga/build/overlay"
+
+proc note {msg} {
+    global summary
+    puts "SUMMARY: $msg"
+    set f [open $summary a]
+    puts $f $msg
+    close $f
+}
+
+note "=== Vivado overlay build, [clock format [clock seconds] -format {%Y-%m-%d %H:%M}], tool: [version -short]"
+if {![file exists "$ip_repo/component.xml"]} {
+    note "vivado: FAILED (no HLS IP at $ip_repo: run the HLS step first)"
+    exit 1
+}
+set board [lindex [lsort [get_board_parts -quiet *pynq-z2*]] end]
+if {$board eq ""} {
+    note "vivado: FAILED (PYNQ-Z2 board files not installed in this Vivado: see README.txt, step 1)"
+    exit 1
+}
+
+create_project -force unet_overlay $proj_dir -part xc7z020clg400-1
+set_property board_part $board [current_project]
+set_property ip_repo_paths $ip_repo [current_project]
+update_ip_catalog
+
+create_bd_design unet
+create_bd_cell -type ip -vlnv xilinx.com:ip:processing_system7:5.5 ps7
+apply_bd_automation -rule xilinx.com:bd_rule:processing_system7 \
+    -config {make_external "FIXED_IO, DDR" apply_board_preset "1" Master "Disable" Slave "Disable"} [get_bd_cells ps7]
+set_property -dict [list CONFIG.PCW_USE_S_AXI_HP0 {1} CONFIG.PCW_FPGA0_PERIPHERAL_FREQMHZ {100}] [get_bd_cells ps7]
+
+set engine_vlnv [lindex [get_ipdefs -filter {NAME == unet_engine}] 0]
+create_bd_cell -type ip -vlnv $engine_vlnv unet_engine_0
+
+# Control registers on GP0; all three m_axi bundles share HP0 (DDR) through one interconnect.
+apply_bd_automation -rule xilinx.com:bd_rule:axi4 \
+    -config {Master "/ps7/M_AXI_GP0" Clk "Auto"} [get_bd_intf_pins unet_engine_0/s_axi_control]
+foreach b {gin gout gpar} {
+    apply_bd_automation -rule xilinx.com:bd_rule:axi4 \
+        -config [list Master "/unet_engine_0/m_axi_$b" Slave "/ps7/S_AXI_HP0" Clk "Auto"] \
+        [get_bd_intf_pins ps7/S_AXI_HP0]
+}
+assign_bd_address
+validate_bd_design
+save_bd_design
+
+set bd_file [get_files unet.bd]
+make_wrapper -files $bd_file -top
+add_files -norecurse [glob $proj_dir/unet_overlay.gen/sources_1/bd/unet/hdl/unet_wrapper.v \
+                           $proj_dir/unet_overlay.srcs/sources_1/bd/unet/hdl/unet_wrapper.v]
+set_property top unet_wrapper [current_fileset]
+update_compile_order -fileset sources_1
+
+launch_runs impl_1 -to_step write_bitstream -jobs 4
+wait_on_run impl_1
+if {[get_property PROGRESS [get_runs impl_1]] ne "100%"} {
+    note "vivado: FAILED (implementation did not finish: see $proj_dir/unet_overlay.runs/impl_1/runme.log)"
+    exit 1
+}
+
+open_run impl_1
+set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
+set util [report_utilization -return_string]
+note "vivado: post-route WNS $wns ns (must be >= 0)"
+foreach res {"Slice LUTs" "Slice Registers" "Block RAM Tile" "DSPs"} {
+    foreach line [split $util "\n"] {
+        if {[string match "| $res*" $line]} { note "utilization: [string trim $line]"; break }
+    }
+}
+
+file mkdir $out_dir
+file copy -force $proj_dir/unet_overlay.runs/impl_1/unet_wrapper.bit $out_dir/unet.bit
+set hwh [lindex [glob -nocomplain $proj_dir/unet_overlay.gen/sources_1/bd/unet/hw_handoff/unet.hwh \
+                                   $proj_dir/unet_overlay.srcs/sources_1/bd/unet/hw_handoff/unet.hwh] 0]
+file copy -force $hwh $out_dir/unet.hwh
+note "vivado: bitstream ready: fpga/build/overlay/unet.bit + unet.hwh"
+if {$wns < 0} {
+    note "vivado: WARNING timing not met (WNS $wns ns): the bitstream may misbehave"
+    exit 1
+}
+exit 0

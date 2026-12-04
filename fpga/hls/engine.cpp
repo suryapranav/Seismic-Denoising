@@ -1,9 +1,18 @@
-// Functional version: straightforward loops, bit-exact with fpga/sw/int_ref.py.
-// Performance pragmas come in Task 8. Plain C++ integer types so the testbench also builds with clang.
-// Requires arithmetic right shift of negative values (true for HLS, GCC and Clang).
+// One-layer U-Net engine, bit-exact with fpga/sw/int_ref.py.
+//
+// Structure (v1): per call, burst-load the layer's weights, biases, requant table and input feature
+// map into on-chip memory (2x2 max-pooling is applied while loading), then compute one output value
+// at a time with a pipelined multiply-accumulate loop over (input channel, tap): about 1 MAC/cycle,
+// ~0.35 s per trace at 100 MHz. Wider parallelism is a later optimization.
+//
+// Plain C++ integer types so the same testbench also builds with clang/gcc. Requires arithmetic right
+// shift of negative values (true for Vitis HLS, GCC and Clang).
 #include "engine.h"
 
 static const int64_t QMAX = 32767;
+static const int MAX_IN = 102400;   // largest layer input held on chip: dec4, 16 x 80 x 80
+static const int MAX_W = 18432;     // largest layer weights: 32 x 64 x 9
+static const int MAX_C = 64;
 
 static int16_t requant(int64_t acc, int32_t m_pos, int32_t m_neg, int32_t s, int act) {
     const int64_t m = (act && acc < 0) ? m_neg : m_pos;
@@ -13,23 +22,10 @@ static int16_t requant(int64_t acc, int32_t m_pos, int32_t m_neg, int32_t s, int
     return (int16_t)y;
 }
 
-// Input value at (c, y, x) of the layer's logical input; zero outside (same padding).
-static int16_t read_in(const int16_t *in, int mode, int c, int y, int x, int h, int w) {
-    if (y < 0 || y >= h || x < 0 || x >= w) return 0;
-    if (mode == MODE_CONV3_POOL) {                         // stored map is 2h x 2w: 2x2 max on the fly
-        const int W2 = 2 * w;
-        const int16_t *p = in + ((int64_t)c * 2 * h + 2 * y) * W2 + 2 * x;
-        int16_t a = p[0] > p[1] ? p[0] : p[1];
-        int16_t b = p[W2] > p[W2 + 1] ? p[W2] : p[W2 + 1];
-        return a > b ? a : b;
-    }
-    return in[((int64_t)c * h + y) * w + x];
-}
-
 void unet_engine(const int16_t *in, int16_t *out, const int8_t *w, const int32_t *bias,
                  const int32_t *rq, int mode, int act, int cin, int cout, int h_out, int w_out) {
-#pragma HLS INTERFACE m_axi port = in offset = slave bundle = gin depth = 102400
-#pragma HLS INTERFACE m_axi port = out offset = slave bundle = gout depth = 51200
+#pragma HLS INTERFACE m_axi port = in offset = slave bundle = gin depth = 102400 max_read_burst_length = 256
+#pragma HLS INTERFACE m_axi port = out offset = slave bundle = gout depth = 51200 max_write_burst_length = 256
 #pragma HLS INTERFACE m_axi port = w offset = slave bundle = gpar depth = 18432
 #pragma HLS INTERFACE m_axi port = bias offset = slave bundle = gpar depth = 64
 #pragma HLS INTERFACE m_axi port = rq offset = slave bundle = gpar depth = 192
@@ -40,25 +36,89 @@ void unet_engine(const int16_t *in, int16_t *out, const int8_t *w, const int32_t
 #pragma HLS INTERFACE s_axilite port = h_out
 #pragma HLS INTERFACE s_axilite port = w_out
 #pragma HLS INTERFACE s_axilite port = return
+    static int16_t ibuf[MAX_IN];
+    static int8_t wbuf[MAX_W];
+    static int32_t bbuf[MAX_C];
+    static int32_t rqbuf[3 * MAX_C];
+
+    const int taps = (mode == MODE_UP2) ? 4 : 9;
+    const int n_w = cout * cin * taps;
+load_w:
+    for (int k = 0; k < n_w; ++k) {
+#pragma HLS PIPELINE II = 1
+#pragma HLS LOOP_TRIPCOUNT max = 18432
+        wbuf[k] = w[k];
+    }
+load_b:
     for (int o = 0; o < cout; ++o) {
-        const int32_t m_pos = rq[3 * o], m_neg = rq[3 * o + 1], s = rq[3 * o + 2];
+#pragma HLS PIPELINE II = 1
+#pragma HLS LOOP_TRIPCOUNT max = 64
+        bbuf[o] = bias[o];
+    }
+load_rq:
+    for (int k = 0; k < 3 * cout; ++k) {
+#pragma HLS PIPELINE II = 1
+#pragma HLS LOOP_TRIPCOUNT max = 192
+        rqbuf[k] = rq[k];
+    }
+
+    // On-chip input: conv3 -> (cin, h_out, w_out); conv3_pool -> pooled to (cin, h_out, w_out);
+    // up2 -> (cin, h_out/2, w_out/2).
+    const int h_in = (mode == MODE_UP2) ? h_out / 2 : h_out;
+    const int w_in = (mode == MODE_UP2) ? w_out / 2 : w_out;
+    if (mode == MODE_CONV3_POOL) {
+        const int h2 = 2 * h_out, w2 = 2 * w_out, n = cin * h2 * w2;
+    load_pool:
+        for (int k = 0; k < n; ++k) {
+#pragma HLS PIPELINE II = 2
+#pragma HLS LOOP_TRIPCOUNT max = 51200
+            const int xx = k % w2, yy = (k / w2) % h2, c = k / (w2 * h2);
+            const int p = (c * h_out + (yy >> 1)) * w_out + (xx >> 1);
+            const int16_t v = in[k];
+            ibuf[p] = ((yy & 1) == 0 && (xx & 1) == 0) ? v : (v > ibuf[p] ? v : ibuf[p]);
+        }
+    } else {
+        const int n = cin * h_in * w_in;
+    load_in:
+        for (int k = 0; k < n; ++k) {
+#pragma HLS PIPELINE II = 1
+#pragma HLS LOOP_TRIPCOUNT max = 102400
+            ibuf[k] = in[k];
+        }
+    }
+
+    const int plane = h_in * w_in;
+compute:
+    for (int o = 0; o < cout; ++o) {
+#pragma HLS LOOP_TRIPCOUNT max = 64
+        const int32_t m_pos = rqbuf[3 * o], m_neg = rqbuf[3 * o + 1], s = rqbuf[3 * o + 2];
         for (int y = 0; y < h_out; ++y) {
+#pragma HLS LOOP_TRIPCOUNT max = 80
             for (int x = 0; x < w_out; ++x) {
-                int64_t acc = bias[o];
+#pragma HLS LOOP_TRIPCOUNT max = 80
+                int64_t acc = bbuf[o];
                 if (mode == MODE_UP2) {
-                    const int iy = y >> 1, ix = x >> 1, ky = y & 1, kx = x & 1;
-                    const int h_in = h_out >> 1, w_in = w_out >> 1;
-                    for (int i = 0; i < cin; ++i)
-                        acc += (int64_t)in[((int64_t)i * h_in + iy) * w_in + ix] *
-                               w[(((int64_t)o * cin + i) * 2 + ky) * 2 + kx];
+                    const int base = (y >> 1) * w_in + (x >> 1);
+                    const int kk = ((y & 1) << 1) | (x & 1);
+                mac_up:
+                    for (int i = 0; i < cin; ++i) {
+#pragma HLS PIPELINE II = 1
+#pragma HLS LOOP_TRIPCOUNT max = 64
+                        acc += (int64_t)ibuf[i * plane + base] * wbuf[(o * cin + i) * 4 + kk];
+                    }
                 } else {
-                    for (int i = 0; i < cin; ++i)
-                        for (int ky = 0; ky < 3; ++ky)
-                            for (int kx = 0; kx < 3; ++kx)
-                                acc += (int64_t)read_in(in, mode, i, y + ky - 1, x + kx - 1, h_out, w_out) *
-                                       w[(((int64_t)o * cin + i) * 3 + ky) * 3 + kx];
+                mac_conv:
+                    for (int t = 0; t < cin * 9; ++t) {
+#pragma HLS PIPELINE II = 1
+#pragma HLS LOOP_TRIPCOUNT max = 576
+                        const int i = t / 9, ky = (t % 9) / 3, kx = t % 3;
+                        const int yy = y + ky - 1, xx = x + kx - 1;
+                        const bool inside = yy >= 0 && yy < h_in && xx >= 0 && xx < w_in;
+                        const int16_t v = inside ? ibuf[i * plane + yy * w_in + xx] : (int16_t)0;
+                        acc += (int64_t)v * wbuf[o * cin * 9 + t];
+                    }
                 }
-                out[((int64_t)o * h_out + y) * w_out + x] = requant(acc, m_pos, m_neg, s, act);
+                out[(o * h_out + y) * w_out + x] = requant(acc, m_pos, m_neg, s, act);
             }
         }
     }

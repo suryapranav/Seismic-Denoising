@@ -46,16 +46,22 @@ int main(int argc, char **argv) {
     std::vector<std::vector<int16_t>> golden(layers.size());
     for (size_t k = 0; k < layers.size(); ++k) {
         char name[32];
-        std::snprintf(name, sizeof name, "/layer_%02zu.bin", k);
+        std::snprintf(name, sizeof name, "/layer_%02d.bin", (int)k);   // no %zu: old MinGW printf on Windows
         golden[k] = load<int16_t>(gd + name);
     }
 
-    // Buffers are allocated once and reused across traces, as on the board.
+    // Buffers are allocated once and reused across traces, as on the board. SLACK: C/RTL co-simulation
+    // copies each pointer's full m_axi depth (engine.cpp pragmas), even past the layer's region, so
+    // every array gets room for the largest depth after any offset into it.
+    const size_t SLACK = 102400;
     std::vector<std::vector<int16_t>> bufs(nbuf);
-    for (size_t b = 0; b < nbuf; ++b) bufs[b].assign((size_t)brec[3 * b] * brec[3 * b + 1] * brec[3 * b + 2], 0);
+    for (size_t b = 0; b < nbuf; ++b) bufs[b].assign((size_t)brec[3 * b] * brec[3 * b + 1] * brec[3 * b + 2] + SLACK, 0);
+    weights.resize(weights.size() + SLACK, 0);
+    bias.resize(bias.size() + SLACK, 0);
+    rq.resize(rq.size() + SLACK, 0);
     auto plane = [&](int b) { return (size_t)brec[3 * b + 1] * brec[3 * b + 2]; };
 
-    const size_t xsize = bufs[0].size();
+    const size_t xsize = (size_t)brec[0] * brec[1] * brec[2];
     long mismatches = 0;
     for (int t = 0; t < ntr; ++t) {
         std::copy(input.begin() + t * xsize, input.begin() + (t + 1) * xsize, bufs[0].begin());
@@ -71,8 +77,8 @@ int main(int argc, char **argv) {
                 if (out[i] != g[i]) {
                     if (mismatches == 0) {
                         size_t hw = (size_t)L.h_out * L.w_out;
-                        std::printf("FAIL first mismatch: trace %d layer %02zu channel %zu y %zu x %zu: got %d expected %d\n",
-                                    t, k, i / hw, (i % hw) / L.w_out, i % L.w_out, out[i], g[i]);
+                        std::printf("FAIL first mismatch: trace %d layer %02d channel %d y %d x %d: got %d expected %d\n",
+                                    t, (int)k, (int)(i / hw), (int)((i % hw) / L.w_out), (int)(i % L.w_out), out[i], g[i]);
                     }
                     ++mismatches;
                 }
@@ -80,9 +86,9 @@ int main(int argc, char **argv) {
         }
     }
     if (mismatches) {
-        std::printf("FAIL %d traces x %zu layers, %ld mismatches\n", ntr, layers.size(), mismatches);
+        std::printf("FAIL %d traces x %d layers, %ld mismatches\n", ntr, (int)layers.size(), mismatches);
         return 1;
     }
-    std::printf("PASS %d traces x %zu layers, 0 mismatches\n", ntr, layers.size());
+    std::printf("PASS %d traces x %d layers, 0 mismatches\n", ntr, (int)layers.size());
     return 0;
 }
