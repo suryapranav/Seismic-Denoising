@@ -13,3 +13,6 @@ checkpoints/
 *.hdf5
 *.npy
 *.pt
+
+# PYNQ build outputs (regenerate with fpga/export.py etc.)
+fpga/build/
