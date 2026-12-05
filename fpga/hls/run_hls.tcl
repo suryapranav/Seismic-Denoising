@@ -2,14 +2,18 @@
 #   vitis_hls -f fpga/hls/run_hls.tcl -tclargs csim|synth|cosim|export|all [snr_tag]
 # snr_tag defaults to +0 (fpga/build/params_snr+0 and fpga/build/golden_snr+0).
 # "all" = csim (gate 2) -> synth -> cosim on 2 traces (gate 3) -> IP export, stopping at the first failure.
-# Every step appends its result to fpga/build/hw_summary.txt.
+# Every step appends its result to fpga/build/hw_summary.txt; any failure is recorded there too.
+# Works with Vitis HLS 2020.1 and later (2020.1: project names may not contain '/', so the project
+# is opened from inside fpga/build, and -flow_target does not exist yet).
 set step [lindex $argv 0]
-set tag [expr {[llength $argv] > 1 ? [lindex $argv 1] : "+0"}]
+set tag "+0"                          ;# a string, never through expr (which turns "+0" into 0)
+if {[llength $argv] > 1} { set tag [lindex $argv 1] }
 set root [pwd]
-set params "$root/fpga/build/params_snr$tag"
-set golden "$root/fpga/build/golden_snr$tag"
-set summary "$root/fpga/build/hw_summary.txt"
-set sol "$root/fpga/build/hls_proj/sol"
+set build "$root/fpga/build"
+set params "$build/params_snr$tag"
+set golden "$build/golden_snr$tag"
+set summary "$build/hw_summary.txt"
+set sol "$build/hls_proj/sol"
 
 proc note {msg} {
     global summary
@@ -34,28 +38,41 @@ proc synth_summary {} {
 
 proc run_step {name body} {
     if {[catch {uplevel 1 $body} err]} {
-        note "$name: FAILED ($err)"
+        note "$name: FAILED ([string trim [lindex [split $err \n] 0]])"
         exit 1
     }
 }
 
+if {$step ni {csim synth cosim export all}} {
+    puts "unknown step '$step' (csim|synth|cosim|export|all)"
+    exit 1
+}
+file mkdir $build
 if {$step in {csim all}} {
     file delete -force $summary
-    file mkdir [file dirname $summary]
     set ver "?"
     catch {set ver [version]}
     note "=== U-Net engine HLS run, [clock format [clock seconds] -format {%Y-%m-%d %H:%M}], tool: $ver, platform: $tcl_platform(os), params $tag"
 }
+foreach d [list $params $golden] {
+    if {![file exists "$d/weights.bin"] && ![file exists "$d/input.bin"]} {
+        note "setup: FAILED (missing $d: the bundle is incomplete)"
+        exit 1
+    }
+}
 
-open_project -reset fpga/build/hls_proj
-set_top unet_engine
-add_files fpga/hls/engine.cpp -cflags "-std=c++14"
-add_files -tb fpga/hls/tb_engine.cpp -cflags "-std=c++14"
-open_solution -reset sol -flow_target vivado
-set_part xc7z020clg400-1
-create_clock -period 10 -name default
-# Zynq-7000 HP ports are 32-bit: keep m_axi addresses 32-bit (one register per pointer in PYNQ).
-if {[catch {config_interface -m_axi_addr64 false}]} { config_interface -m_axi_addr64=false }
+run_step setup {
+    cd $build
+    open_project -reset hls_proj
+    set_top unet_engine
+    add_files "$root/fpga/hls/engine.cpp" -cflags "-std=c++14"
+    add_files -tb "$root/fpga/hls/tb_engine.cpp" -cflags "-std=c++14"
+    if {[catch {open_solution -reset sol -flow_target vivado}]} { open_solution -reset sol }
+    set_part xc7z020clg400-1
+    create_clock -period 10 -name default
+    # Zynq-7000 HP ports are 32-bit: keep m_axi addresses 32-bit (one register per pointer in PYNQ).
+    if {[catch {config_interface -m_axi_addr64 false}]} { config_interface -m_axi_addr64=false }
+}
 
 if {$step in {csim all}} {
     run_step csim { csim_design -argv "$params $golden" }
@@ -63,7 +80,7 @@ if {$step in {csim all}} {
 }
 if {$step in {synth cosim export all}} {
     run_step synth { csynth_design }
-    synth_summary
+    run_step synth-report { synth_summary }
 }
 if {$step in {cosim all}} {
     note "cosim: starting RTL simulation of 2 traces (can take an hour or more)"
@@ -80,10 +97,10 @@ if {$step in {cosim all}} {
 }
 if {$step in {export all}} {
     run_step export { export_design -format ip_catalog }
+    if {![file exists "$sol/impl/ip/component.xml"]} {
+        note "export: FAILED (no component.xml in $sol/impl/ip)"
+        exit 1
+    }
     note "export: IP packaged in fpga/build/hls_proj/sol/impl/ip"
-}
-if {$step ni {csim synth cosim export all}} {
-    puts "unknown step '$step' (csim|synth|cosim|export|all)"
-    exit 1
 }
 exit 0

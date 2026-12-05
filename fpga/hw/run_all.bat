@@ -31,6 +31,11 @@ if errorlevel 1 (
 echo === HLS: C simulation, synthesis, RTL co-simulation, IP export
 call vitis_hls -f fpga/hls/run_hls.tcl -tclargs all +0
 if errorlevel 1 goto failed
+rem vitis_hls can exit 0 after a Tcl error: trust the packaged IP, not the exit code
+if not exist fpga\build\hls_proj\sol\impl\ip\component.xml (
+  echo HLS did not produce the IP: see vitis_hls.log
+  goto failed
+)
 if /i "%STAGE%"=="hls" goto done
 
 :vivado
