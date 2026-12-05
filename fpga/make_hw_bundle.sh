@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package everything the Linux build machine needs into fpga/build/pynq_hw_bundle.zip.
+# Package everything the Windows or Linux build machine needs into fpga/build/pynq_hw_bundle.zip.
 # Needs fpga/build/params_snr+0 and fpga/build/golden_snr+0 (fpga/export.py, fpga/make_golden.py).
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
@@ -15,6 +15,7 @@ cp -R fpga/build/params_snr+0 fpga/build/golden_snr+0 "$stage/fpga/build/"
 rm -f "$stage/fpga/build/params_snr+0/float_params.npz"
 
 cp fpga/hw/run_all.sh "$stage/run_all.sh"
+sed 's/$/\r/' fpga/hw/run_all.bat > "$stage/run_all.bat"   # Windows batch files need CRLF
 cp fpga/hw/README.txt "$stage/README.txt"
 out="$PWD/fpga/build/pynq_hw_bundle.zip"
 rm -f "$out"

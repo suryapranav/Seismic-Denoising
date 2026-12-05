@@ -1,5 +1,5 @@
-PYNQ-Z2 U-Net engine: hardware build bundle (Linux)
-===================================================
+PYNQ-Z2 U-Net engine: hardware build bundle (Windows or Linux)
+==============================================================
 
 What this does: runs the U-Net layer engine through Vitis HLS (C simulation, synthesis,
 RTL co-simulation, IP export) and then builds the PYNQ-Z2 bitstream with Vivado.
@@ -7,17 +7,23 @@ Every stage writes one line per result to fpga/build/hw_summary.txt.
 
 1. One-time: PYNQ-Z2 board files
    Vivado needs the PYNQ-Z2 board definition. Get the pynq-z2 folder from TUL's PYNQ-Z2
-   board files and copy it into  <Xilinx>/Vivado/<version>/data/boards/board_files/
+   board files and copy it into
+       Windows:  C:\Xilinx\Vivado\<version>\data\boards\board_files\
+       Linux:    <Xilinx>/Vivado/<version>/data/boards/board_files/
    (create board_files if needed). If they are missing, the build stops and says so.
 
-2. Unzip the bundle anywhere, e.g.  unzip pynq_hw_bundle.zip -d ~/pynq_build
+2. Unzip the bundle
+       Windows:  to a SHORT path without spaces, e.g. C:\pynq (Vivado fails on long paths)
+       Linux:    anywhere, e.g. unzip pynq_hw_bundle.zip -d ~/pynq_build
 
-3. Run it (inside tmux or screen, so a dropped connection doesn't kill it):
-       cd ~/pynq_build && ./run_all.sh
-   It finds Vitis HLS and Vivado on PATH or under /tools/Xilinx or /opt/Xilinx
-   (set XILINX_ROOT if they are elsewhere). Expected time: minutes for C simulation and
-   synthesis, possibly an hour or more for the RTL co-simulation, 20-40 minutes for the
-   bitstream. To rerun one stage:  ./run_all.sh hls   or   ./run_all.sh vivado
+3. Run it
+       Windows:  open a Command Prompt in that folder and run   run_all.bat
+                 (finds the tools on PATH or under C:\Xilinx; set XILINX_ROOT otherwise)
+       Linux:    inside tmux or screen:   ./run_all.sh
+                 (finds the tools on PATH or under /tools/Xilinx, /opt/Xilinx or $XILINX_ROOT)
+   Expected time: minutes for C simulation and synthesis, possibly an hour or more for the
+   RTL co-simulation, 20-40 minutes for the bitstream. Leave the machine awake meanwhile.
+   To rerun one stage: add  hls  or  vivado  after the command.
 
 4. Send back:
    - always: the contents of fpga/build/hw_summary.txt
