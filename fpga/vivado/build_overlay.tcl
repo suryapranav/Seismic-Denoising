@@ -41,16 +41,38 @@ set_property -dict [list CONFIG.PCW_USE_S_AXI_HP0 {1} CONFIG.PCW_FPGA0_PERIPHERA
 set engine_vlnv [lindex [get_ipdefs -filter {NAME == unet_engine}] 0]
 create_bd_cell -type ip -vlnv $engine_vlnv unet_engine_0
 
-# Control registers on GP0; all three m_axi bundles share HP0 (DDR) through one interconnect.
+# Control registers on GP0 (automation also adds the reset block and clocks the engine from FCLK0).
 apply_bd_automation -rule xilinx.com:bd_rule:axi4 \
     -config {Master "/ps7/M_AXI_GP0" Clk "Auto"} [get_bd_intf_pins unet_engine_0/s_axi_control]
-foreach b {gin gout gpar} {
-    apply_bd_automation -rule xilinx.com:bd_rule:axi4 \
-        -config [list Master "/unet_engine_0/m_axi_$b" Slave "/ps7/S_AXI_HP0" Clk "Auto"] \
-        [get_bd_intf_pins ps7/S_AXI_HP0]
+
+# All three m_axi bundles share HP0 (DDR) through one 3-to-1 interconnect, wired explicitly:
+# running connection automation once per master makes a separate, unconnected interconnect each time.
+set rst [lindex [get_bd_cells -filter {VLNV =~ "*proc_sys_reset*"}] 0]
+if {$rst eq ""} {
+    note "vivado: FAILED (no reset block after GP0 automation)"
+    exit 1
 }
+set clk [get_bd_pins ps7/FCLK_CLK0]
+set ic [create_bd_cell -type ip -vlnv xilinx.com:ip:axi_interconnect:2.1 hp0_intercon]
+set_property -dict [list CONFIG.NUM_SI {3} CONFIG.NUM_MI {1}] $ic
+set i 0
+foreach b {gin gout gpar} {
+    connect_bd_intf_net [get_bd_intf_pins unet_engine_0/m_axi_$b] [get_bd_intf_pins hp0_intercon/S0${i}_AXI]
+    connect_bd_net $clk [get_bd_pins hp0_intercon/S0${i}_ACLK]
+    connect_bd_net [get_bd_pins $rst/peripheral_aresetn] [get_bd_pins hp0_intercon/S0${i}_ARESETN]
+    incr i
+}
+connect_bd_intf_net [get_bd_intf_pins hp0_intercon/M00_AXI] [get_bd_intf_pins ps7/S_AXI_HP0]
+connect_bd_net $clk [get_bd_pins hp0_intercon/ACLK] [get_bd_pins hp0_intercon/M00_ACLK] \
+    [get_bd_pins ps7/S_AXI_HP0_ACLK]
+connect_bd_net [get_bd_pins $rst/interconnect_aresetn] [get_bd_pins hp0_intercon/ARESETN]
+connect_bd_net [get_bd_pins $rst/peripheral_aresetn] [get_bd_pins hp0_intercon/M00_ARESETN]
+
 assign_bd_address
-validate_bd_design
+if {[catch {validate_bd_design} err]} {
+    note "vivado: FAILED (block design did not validate: see the ERROR lines in vivado_log.txt)"
+    exit 1
+}
 save_bd_design
 
 set bd_file [get_files unet.bd]
