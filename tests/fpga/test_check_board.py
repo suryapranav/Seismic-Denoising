@@ -42,3 +42,13 @@ def test_main_exit_code(params_dir, demo_npz, monkeypatch, capsys):
     code = check_board.main(["--params", str(params_dir), "--demo", str(demo_npz), "--bit", "unet.bit"])
     assert code == 0
     assert "BOARD PASS 3 traces, 0 mismatching values" in capsys.readouterr().out
+
+
+def test_profile_layers(params_dir, demo_npz):
+    from fpga.board.check_board import profile_layers, profile_report
+    from fpga.board.driver import HwEngine
+    rows = profile_layers(params_dir, demo_npz, HwEngine("unet.bit", pynq=fake_pynq.make()), repeats=1)
+    assert [r[0] for r in rows][:2] == ["enc1", "enc2"] and len(rows) == 14
+    assert sum(r[1] for r in rows) == 33_126_400          # MACs of the width-8 U-Net
+    assert all(r[2] > 0 for r in rows)
+    assert "total" in profile_report(rows)

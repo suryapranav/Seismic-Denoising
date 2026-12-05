@@ -1,7 +1,7 @@
 """Gate 4 on the PYNQ-Z2: the FPGA must match the integer reference value for value on every demo trace.
 
 Run on the board from the deploy folder (Jupyter terminal, as root with the PYNQ environment):
-  python3 -m fpga.board.check_board --snr 0
+  python3 -m fpga.board.check_board --snr 0            # add --profile for per-layer FPGA times
 
 Also reports the denoising SNR and U-Net time of the FPGA path and of the float ARM baseline.
 Exit code 0 only if there are no mismatching values.
@@ -53,6 +53,35 @@ def check(params_dir, demo_npz, hw_engine) -> dict:
             "unet_s_float": float(np.mean(t_float))}
 
 
+def profile_layers(params_dir, demo_npz, hw_engine, trace=0, repeats=3) -> list:
+    """Wall time of each engine call (one U-Net layer) on one demo trace: [(layer name, MAC, seconds)]."""
+    import time
+    d = Denoiser(params_dir, hw_engine)
+    with np.load(demo_npz) as z:
+        y = z["noisy"][trace]
+    x_q = int_ref.quantize_input(d.p, to_input(y.astype(np.float32)))[0]
+    rows = []
+    for layer in d.p.layers:
+        rows.append([layer.name, layer.cout * layer.h_out * layer.w_out * layer.cin * (1 if layer.mode == 2 else 9),
+                     float("inf")])
+    for _ in range(repeats):                  # keep the fastest of a few runs
+        d.engine.set_input(x_q)
+        for row, layer in zip(rows, d.p.layers):
+            t0 = time.perf_counter()
+            d.engine.run(d.p, layer)
+            row[2] = min(row[2], time.perf_counter() - t0)
+    return [tuple(r) for r in rows]
+
+
+def profile_report(rows) -> str:
+    lines = [f"{'layer':12s}{'MAC':>12s}{'time':>10s}{'MAC/cycle @100MHz':>20s}"]
+    for name, mac, s in rows:
+        lines.append(f"{name:12s}{mac:>12,d}{1e3 * s:>8.2f}ms{mac / (s * 1e8):>20.2f}")
+    mac, s = sum(r[1] for r in rows), sum(r[2] for r in rows)
+    lines.append(f"{'total':12s}{mac:>12,d}{1e3 * s:>8.2f}ms{mac / (s * 1e8):>20.2f}")
+    return "\n".join(lines)
+
+
 def report(r: dict) -> str:
     lines = []
     if r["mismatches"]:
@@ -75,10 +104,13 @@ def main(argv=None) -> int:
     ap.add_argument("--params", help="default: fpga/build/params_snr<+d>")
     ap.add_argument("--demo", help="default: fpga/build/board/demo_snr<+d>.npz")
     ap.add_argument("--bit", default=str(root / "fpga/build/overlay/unet.bit"))
+    ap.add_argument("--profile", action="store_true", help="also time each layer on the FPGA")
     args = ap.parse_args(argv)
     tag = f"{args.snr:+d}"
     params = args.params or root / f"fpga/build/params_snr{tag}"
     demo = args.demo or root / f"fpga/build/board/demo_snr{tag}.npz"
+    if args.profile:
+        print(profile_report(profile_layers(params, demo, make_hw_engine(args.bit))))
     r = check(params, demo, make_hw_engine(args.bit))
     print(report(r))
     return 1 if r["mismatches"] else 0

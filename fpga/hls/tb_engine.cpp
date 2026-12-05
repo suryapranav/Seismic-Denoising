@@ -40,6 +40,22 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < layers.size(); ++i) layers[i] = *reinterpret_cast<const Layer *>(&lrec[i * nfields]);
     const size_t nbuf = brec.size() / 3;
 
+    // Every layer must fit the engine's on-chip buffers, and accumulate over at least LANES values
+    // (the shared requant unit drains one lane per cycle while the next pixel accumulates).
+    for (size_t k = 0; k < layers.size(); ++k) {
+        const Layer &L = layers[k];
+        const int taps = L.mode == MODE_UP2 ? 4 : 9, R = L.cin * taps, T = L.mode == MODE_UP2 ? L.cin : R;
+        const long in_vals = (long)L.cin * (L.mode == MODE_UP2 ? (L.h_out / 2) * (L.w_out / 2) : L.h_out * L.w_out);
+        const long w_lane = (long)((L.cout + LANES - 1) / LANES) * R;
+        const char *why = T < LANES ? "accumulation length < LANES"
+                        : w_lane > MAX_W_LANE ? "weights per lane > MAX_W_LANE"
+                        : (long)L.cout * L.h_out * L.w_out > MAX_OUT ? "output > MAX_OUT"
+                        : in_vals > MAX_IN ? "input > MAX_IN"
+                        : L.cout > MAX_C ? "cout > MAX_C"
+                        : L.mode == MODE_CONV3_POOL && L.w_out > MAX_POOL_W ? "pooled width > MAX_POOL_W" : nullptr;
+        if (why) { std::fprintf(stderr, "layer %02d does not fit the engine (LANES %d): %s\n", (int)k, LANES, why); return 2; }
+    }
+
     int ntr = std::atoi(load<char>(gd + "/count.txt").data());
     if (argc > 3) ntr = std::min(ntr, std::atoi(argv[3]));
     auto input = load<int16_t>(gd + "/input.bin");
