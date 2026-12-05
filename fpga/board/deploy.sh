@@ -2,6 +2,7 @@
 # Copy the board-side code, models, demo data and (if present) the overlay to the PYNQ-Z2.
 #   fpga/board/deploy.sh                 # board at xilinx@pynq
 #   PYNQ_BOARD_HOST=xilinx@192.168.1.50 fpga/board/deploy.sh
+#   fpga/board/deploy.sh --tar FILE      # no network: write the bundle to FILE (e.g. on the SD card)
 # Put unet.bit and unet.hwh from the Vivado build in fpga/build/overlay/ first.
 # Lands in /home/xilinx/jupyter_notebooks/seismic (visible in the board's Jupyter).
 set -euo pipefail
@@ -22,6 +23,13 @@ else
     echo "note: fpga/build/overlay/unet.bit + unet.hwh not found; deploying without the overlay" >&2
 fi
 
+bundle() { COPYFILE_DISABLE=1 tar czf - --exclude __pycache__ --exclude '*.pyc' --exclude '._*' "${paths[@]}"; }
+if [ "${1:-}" = "--tar" ]; then
+    out=${2:?usage: deploy.sh --tar FILE}
+    bundle > "$out"
+    echo "wrote $out; on the board: mkdir -p $DEST && tar xzf <file> -C $DEST"
+    exit 0
+fi
+
 echo "Copying to $HOST:$DEST (enter the board password if asked; default 'xilinx')"
-COPYFILE_DISABLE=1 tar czf - --exclude __pycache__ --exclude '*.pyc' "${paths[@]}" \
-    | ssh "$HOST" "mkdir -p $DEST && tar xzf - -C $DEST && echo deployed: && ls $DEST/fpga/build"
+bundle | ssh "$HOST" "mkdir -p $DEST && tar xzf - -C $DEST && echo deployed: && ls $DEST/fpga/build"
