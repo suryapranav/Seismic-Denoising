@@ -29,6 +29,8 @@ if errorlevel 1 (
   exit /b 2
 )
 echo === HLS: C simulation, synthesis, RTL co-simulation, IP export
+set UNET_HLS_STEP=all
+set UNET_HLS_TAG=+0
 call vitis_hls -f fpga/hls/run_hls.tcl -tclargs all +0
 if errorlevel 1 goto failed
 rem vitis_hls can exit 0 after a Tcl error: trust the packaged IP, not the exit code

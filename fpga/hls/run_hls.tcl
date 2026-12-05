@@ -5,9 +5,17 @@
 # Every step appends its result to fpga/build/hw_summary.txt; any failure is recorded there too.
 # Works with Vitis HLS 2020.1 and later (2020.1: project names may not contain '/', so the project
 # is opened from inside fpga/build, and -flow_target does not exist yet).
-set step [lindex $argv 0]
+# Arguments: Vitis HLS 2020.1 puts its whole command line in argv ("-f <script> -tclargs all +0"),
+# later versions only what follows -tclargs. Take what follows -tclargs if present; otherwise argv
+# as is; the environment variables UNET_HLS_STEP / UNET_HLS_TAG (set by run_all) win over both.
+set args $argv
+set i [lsearch -exact $args -tclargs]
+if {$i >= 0} { set args [lrange $args [expr {$i + 1}] end] }
+set step [lindex $args 0]
 set tag "+0"                          ;# a string, never through expr (which turns "+0" into 0)
-if {[llength $argv] > 1} { set tag [lindex $argv 1] }
+if {[llength $args] > 1} { set tag [lindex $args 1] }
+if {[info exists ::env(UNET_HLS_STEP)] && $::env(UNET_HLS_STEP) ne ""} { set step $::env(UNET_HLS_STEP) }
+if {[info exists ::env(UNET_HLS_TAG)] && $::env(UNET_HLS_TAG) ne ""} { set tag $::env(UNET_HLS_TAG) }
 set root [pwd]
 set build "$root/fpga/build"
 set params "$build/params_snr$tag"
