@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# U-Net engine for the PYNQ-Z2: HLS (csim, synth, cosim, export) then the Vivado bitstream.
-#   ./run_all.sh          both stages
-#   ./run_all.sh hls      HLS only
+# U-Net engine for the PYNQ-Z2: HLS (csim, synth, export) then the Vivado bitstream.
+#   ./run_all.sh          HLS without RTL co-simulation, then the bitstream
+#   ./run_all.sh full     same, with RTL co-simulation of 2 traces (1-4 hours more)
+#   ./run_all.sh hls      HLS only (no co-simulation)
 #   ./run_all.sh vivado   bitstream only (after a successful HLS run)
 # Finds vitis_hls / vivado on PATH, else sources settings64.sh under $XILINX_ROOT
 # (default: /tools/Xilinx, then /opt/Xilinx). Run from the unzipped bundle folder.
 set -uo pipefail
 cd "$(dirname "$0")"
-stage=${1:-all}
+stage=${1:-fast}
+hls_step=fast
+[ "$stage" = full ] && hls_step=all
 
 find_settings() {   # $1 = tool dir name (Vitis_HLS | Vivado): newest version's settings64.sh
     local root
@@ -40,8 +43,8 @@ finish() {
 
 if [ "$stage" != vivado ]; then
     need vitis_hls Vitis_HLS
-    echo "=== HLS: C simulation, synthesis, RTL co-simulation, IP export"
-    UNET_HLS_STEP=all UNET_HLS_TAG=+0 vitis_hls -f fpga/hls/run_hls.tcl -tclargs all +0 || finish 1
+    echo "=== HLS ($hls_step): C simulation, synthesis, IP export"
+    UNET_HLS_STEP=$hls_step UNET_HLS_TAG=+0 vitis_hls -f fpga/hls/run_hls.tcl -tclargs $hls_step +0 || finish 1
     # vitis_hls can exit 0 after a Tcl error: trust the packaged IP, not the exit code
     [ -f fpga/build/hls_proj/sol/impl/ip/component.xml ] || { echo "HLS did not produce the IP: see vitis_hls.log"; finish 1; }
     [ "$stage" = hls ] && finish 0

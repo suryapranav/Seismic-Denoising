@@ -1,7 +1,8 @@
 # Vitis HLS flow for the U-Net engine. Run from the bundle / repository root:
-#   vitis_hls -f fpga/hls/run_hls.tcl -tclargs csim|synth|cosim|export|all [snr_tag]
+#   vitis_hls -f fpga/hls/run_hls.tcl -tclargs csim|synth|cosim|export|fast|all [snr_tag]
 # snr_tag defaults to +0 (fpga/build/params_snr+0 and fpga/build/golden_snr+0).
-# "all" = csim (gate 2) -> synth -> cosim on 2 traces (gate 3) -> IP export, stopping at the first failure.
+# "fast" = csim (gate 2) -> synth -> IP export (no RTL co-simulation; the board check is the hardware gate).
+# "all"  = csim -> synth -> cosim on 2 traces (gate 3) -> IP export. Both stop at the first failure.
 # Every step appends its result to fpga/build/hw_summary.txt; any failure is recorded there too.
 # Works with Vitis HLS 2020.1 and later (2020.1: project names may not contain '/', so the project
 # is opened from inside fpga/build, and -flow_target does not exist yet).
@@ -51,12 +52,12 @@ proc run_step {name body} {
     }
 }
 
-if {$step ni {csim synth cosim export all}} {
-    puts "unknown step '$step' (csim|synth|cosim|export|all)"
+if {$step ni {csim synth cosim export fast all}} {
+    puts "unknown step '$step' (csim|synth|cosim|export|fast|all)"
     exit 1
 }
 file mkdir $build
-if {$step in {csim all}} {
+if {$step in {csim fast all}} {
     file delete -force $summary
     set ver "?"
     catch {set ver [version]}
@@ -82,11 +83,11 @@ run_step setup {
     if {[catch {config_interface -m_axi_addr64 false}]} { config_interface -m_axi_addr64=false }
 }
 
-if {$step in {csim all}} {
+if {$step in {csim fast all}} {
     run_step csim { csim_design -argv "$params $golden" }
     note "csim: PASS bit-exact on all golden traces x 14 layers (gate 2)"
 }
-if {$step in {synth cosim export all}} {
+if {$step in {synth cosim export fast all}} {
     run_step synth { csynth_design }
     run_step synth-report { synth_summary }
 }
@@ -103,7 +104,7 @@ if {$step in {cosim all}} {
     }
     note "cosim: PASS bit-exact on 2 traces x 14 layers through RTL (gate 3)"
 }
-if {$step in {export all}} {
+if {$step in {export fast all}} {
     run_step export { export_design -format ip_catalog }
     if {![file exists "$sol/impl/ip/component.xml"]} {
         note "export: FAILED (no component.xml in $sol/impl/ip)"

@@ -158,7 +158,9 @@ fpga/
 
 1. **Integer reference (Mac):** integer SNR on the full 1,484-trace test split is within 0.1 dB of float, at all three noise levels. If it isn't, fix the number formats here, not in hardware. Any fix is allowed, including ones that change the engine's datapath (one shared scale per concat buffer, per-input-channel rescaling, wider weights). No HLS work starts before this gate passes, so the engine's datapath is frozen only after it. (My call.)
 2. **HLS C simulation [x86]:** the engine's output is bit-identical to `int_ref.py` for every layer, on at least 20 traces.
-3. **HLS co-simulation [x86]:** bit-identical on at least 2 traces, checked through RTL.
+3. **HLS co-simulation [x86]: optional (decided 2026-12-05).** Skipped by default (`run_all fast`), because the
+   engine is bit-exact in C simulation and gate 4 checks the real hardware end to end. Run it (`run_all full`)
+   only if gate 4 fails in a way that points at the generated hardware rather than the driver.
 4. **On the board:** bit-identical on all demo traces. The notebook runs top to bottom from a fresh kernel.
 
 ## Left to the builder

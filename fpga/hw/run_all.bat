@@ -1,14 +1,17 @@
 @echo off
-rem U-Net engine for the PYNQ-Z2: HLS (csim, synth, cosim, export) then the Vivado bitstream.
-rem   run_all.bat          both stages
-rem   run_all.bat hls      HLS only
+rem U-Net engine for the PYNQ-Z2: HLS (csim, synth, export) then the Vivado bitstream.
+rem   run_all.bat          HLS without RTL co-simulation, then the bitstream
+rem   run_all.bat full     same, with RTL co-simulation of 2 traces (1-4 hours more)
+rem   run_all.bat hls      HLS only (no co-simulation)
 rem   run_all.bat vivado   bitstream only (after a successful HLS run)
 rem Finds Vitis HLS / Vivado on PATH, else under %XILINX_ROOT% (default C:\Xilinx).
 setlocal
 cd /d "%~dp0"
 if "%XILINX_ROOT%"=="" set XILINX_ROOT=C:\Xilinx
 set STAGE=%1
-if "%STAGE%"=="" set STAGE=all
+if "%STAGE%"=="" set STAGE=fast
+set HLS_STEP=fast
+if /i "%STAGE%"=="full" set HLS_STEP=all
 
 where vitis_hls >nul 2>nul
 if errorlevel 1 (
@@ -28,10 +31,10 @@ if errorlevel 1 (
   echo vitis_hls not found on PATH or under %XILINX_ROOT%\Vitis_HLS. Set XILINX_ROOT or run Vitis HLS settings64.bat first.
   exit /b 2
 )
-echo === HLS: C simulation, synthesis, RTL co-simulation, IP export
-set UNET_HLS_STEP=all
+echo === HLS (%HLS_STEP%): C simulation, synthesis, IP export
+set UNET_HLS_STEP=%HLS_STEP%
 set UNET_HLS_TAG=+0
-call vitis_hls -f fpga/hls/run_hls.tcl -tclargs all +0
+call vitis_hls -f fpga/hls/run_hls.tcl -tclargs %HLS_STEP% +0
 if errorlevel 1 goto failed
 rem vitis_hls can exit 0 after a Tcl error: trust the packaged IP, not the exit code
 if not exist fpga\build\hls_proj\sol\impl\ip\component.xml (

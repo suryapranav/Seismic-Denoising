@@ -21,8 +21,9 @@ Every stage writes one line per result to fpga/build/hw_summary.txt.
                  (finds the tools on PATH or under C:\Xilinx; set XILINX_ROOT otherwise)
        Linux:    inside tmux or screen:   ./run_all.sh
                  (finds the tools on PATH or under /tools/Xilinx, /opt/Xilinx or $XILINX_ROOT)
-   Expected time: minutes for C simulation and synthesis, possibly an hour or more for the
-   RTL co-simulation, 20-40 minutes for the bitstream. Leave the machine awake meanwhile.
+   Expected time: a few minutes for C simulation and synthesis, then 20-40 minutes for the
+   bitstream. Leave the machine awake meanwhile. RTL co-simulation is skipped by default;
+   add  full  after the command to include it (1-4 hours more).
    To rerun one stage: add  hls  or  vivado  after the command.
 
 4. Send back:
