@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package everything the Windows build machine needs into fpga/build/pynq_hw_bundle.zip.
+# Package everything the Linux build machine needs into fpga/build/pynq_hw_bundle.zip.
 # Needs fpga/build/params_snr+0 and fpga/build/golden_snr+0 (fpga/export.py, fpga/make_golden.py).
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
@@ -13,9 +13,9 @@ cp fpga/hls/engine.h fpga/hls/engine.cpp fpga/hls/tb_engine.cpp fpga/hls/run_hls
 cp fpga/vivado/build_overlay.tcl "$stage/fpga/vivado/"
 cp -R fpga/build/params_snr+0 fpga/build/golden_snr+0 "$stage/fpga/build/"
 rm -f "$stage/fpga/build/params_snr+0/float_params.npz"
-# Windows: batch files need CRLF line endings (labels and goto break with LF only)
-sed 's/$/\r/' fpga/hw/run_all.bat > "$stage/run_all.bat"
-sed 's/$/\r/' fpga/hw/README.txt > "$stage/README.txt"
+
+cp fpga/hw/run_all.sh "$stage/run_all.sh"
+cp fpga/hw/README.txt "$stage/README.txt"
 out="$PWD/fpga/build/pynq_hw_bundle.zip"
 rm -f "$out"
 (cd "$stage" && zip -qr "$out" .)

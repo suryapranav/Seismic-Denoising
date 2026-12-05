@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# U-Net engine for the PYNQ-Z2: HLS (csim, synth, cosim, export) then the Vivado bitstream.
+#   ./run_all.sh          both stages
+#   ./run_all.sh hls      HLS only
+#   ./run_all.sh vivado   bitstream only (after a successful HLS run)
+# Finds vitis_hls / vivado on PATH, else sources settings64.sh under $XILINX_ROOT
+# (default: /tools/Xilinx, then /opt/Xilinx). Run from the unzipped bundle folder.
+set -uo pipefail
+cd "$(dirname "$0")"
+stage=${1:-all}
+
+find_settings() {   # $1 = tool dir name (Vitis_HLS | Vivado): newest version's settings64.sh
+    local root
+    for root in ${XILINX_ROOT:-} /tools/Xilinx /opt/Xilinx; do
+        [ -n "$root" ] || continue
+        ls -d "$root/$1"/*/settings64.sh 2>/dev/null | sort -V | tail -1
+    done | head -1
+}
+need() {   # $1 = command, $2 = tool dir name
+    if ! command -v "$1" >/dev/null; then
+        local s; s=$(find_settings "$2")
+        [ -n "$s" ] && source "$s"
+    fi
+    command -v "$1" >/dev/null || {
+        echo "$1 not found on PATH or under \$XILINX_ROOT, /tools/Xilinx, /opt/Xilinx/$2." >&2
+        echo "Source its settings64.sh or set XILINX_ROOT." >&2
+        exit 2
+    }
+}
+finish() {
+    echo
+    if [ "$1" -eq 0 ]; then
+        echo "===== DONE. Send back the contents of fpga/build/hw_summary.txt ====="
+    else
+        echo "===== FAILED. Send back fpga/build/hw_summary.txt and the last 40 lines of vitis_hls.log or vivado_log.txt ====="
+    fi
+    [ -f fpga/build/hw_summary.txt ] && cat fpga/build/hw_summary.txt
+    exit "$1"
+}
+
+if [ "$stage" != vivado ]; then
+    need vitis_hls Vitis_HLS
+    echo "=== HLS: C simulation, synthesis, RTL co-simulation, IP export"
+    vitis_hls -f fpga/hls/run_hls.tcl -tclargs all +0 || finish 1
+    [ "$stage" = hls ] && finish 0
+fi
+need vivado Vivado
+echo "=== Vivado: block design, implementation, bitstream"
+vivado -mode batch -nojournal -log vivado_log.txt -source fpga/vivado/build_overlay.tcl || finish 1
+finish 0
