@@ -44,23 +44,31 @@ def _layer_weights(p: Params, layer: Layer):
     return p.weights[layer.w_off:layer.w_off + n].reshape(layer.cout, layer.cin, k, k).astype(np.int64)
 
 
-def run_layer(p: Params, layer: Layer, bufs: dict) -> None:
-    x = bufs[layer.in_buf][:, layer.in_ch_off:layer.in_ch_off + layer.cin].astype(np.int64)
-    w = _layer_weights(p, layer)
-    if layer.mode == MODE_UP2:
+def compute_layer(x, w, bias, rq, mode: int, act: bool) -> np.ndarray:
+    """One engine call on plain arrays. x (N,Cin,Hin,Win) int16 as stored (2x size for pool mode),
+    w (Cout,Cin,k,k) int8, bias (Cout,) int32, rq (Cout,3) int32. Returns (N,Cout,Hout,Wout) int16."""
+    x = np.asarray(x).astype(np.int64)
+    w = np.asarray(w).astype(np.int64)
+    if mode == MODE_UP2:
         n, _, h, wd = x.shape
-        acc = np.einsum("niyx,oiab->noyaxb", x, w).reshape(n, layer.cout, 2 * h, 2 * wd)
+        acc = np.einsum("niyx,oiab->noyaxb", x, w).reshape(n, w.shape[0], 2 * h, 2 * wd)
     else:
-        if layer.mode == MODE_CONV3_POOL:
+        if mode == MODE_CONV3_POOL:
             x = _pool2(x)
         xp = np.pad(x, ((0, 0), (0, 0), (1, 1), (1, 1)))
         patches = sliding_window_view(xp, (3, 3), axis=(2, 3))     # (N,Cin,H,W,3,3)
         acc = np.einsum("nchwij,ocij->nohw", patches, w, optimize=True)
-    assert acc.shape[2:] == (layer.h_out, layer.w_out), (layer.name, acc.shape)
-    acc = acc + p.bias[layer.b_off:layer.b_off + layer.cout].astype(np.int64)[None, :, None, None]
-    rq = p.requant[layer.rq_off:layer.rq_off + layer.cout]
-    bufs[layer.out_buf][:, layer.out_ch_off:layer.out_ch_off + layer.cout] = requant(
-        acc, rq[:, 0], rq[:, 1], rq[:, 2], layer.act)
+    acc = acc + np.asarray(bias).astype(np.int64)[None, :, None, None]
+    rq = np.asarray(rq)
+    return requant(acc, rq[:, 0], rq[:, 1], rq[:, 2], act)
+
+
+def run_layer(p: Params, layer: Layer, bufs: dict) -> None:
+    out = compute_layer(bufs[layer.in_buf][:, layer.in_ch_off:layer.in_ch_off + layer.cin],
+                        _layer_weights(p, layer), p.bias[layer.b_off:layer.b_off + layer.cout],
+                        p.requant[layer.rq_off:layer.rq_off + layer.cout], layer.mode, layer.act)
+    assert out.shape[2:] == (layer.h_out, layer.w_out), (layer.name, out.shape)
+    bufs[layer.out_buf][:, layer.out_ch_off:layer.out_ch_off + layer.cout] = out
 
 
 def quantize_input(p: Params, x: np.ndarray) -> np.ndarray:
