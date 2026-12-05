@@ -45,6 +45,43 @@ proc synth_summary {} {
     note "synth: est. clock [xml_value $xml EstimatedClockPeriod] ns (target 10) | BRAM_18K [xml_value $xml BRAM_18K] | DSP [xml_value $xml DSP] [xml_value $xml DSP48E] | FF [xml_value $xml FF] | LUT [xml_value $xml LUT]"
 }
 
+# Vitis HLS 2020.x stamps the packaged IP with core_revision = YYMMDDHHMM, which no longer fits a
+# 32-bit integer after 2021 ("bad lexical cast", Xilinx AR 76960) and packaging fails. If that
+# happens, patch the generated run_ippack.tcl with a valid revision and rerun it in Vivado.
+proc export_ip {} {
+    global sol
+    set ipdir "$sol/impl/ip"
+    if {![catch {export_design -format ip_catalog} err] && [file exists "$ipdir/component.xml"]} { return }
+    set pack "$ipdir/run_ippack.tcl"
+    if {![file exists $pack]} { error "export_design failed and no $pack to repair: $err" }
+    set f [open $pack r]
+    set text [read $f]
+    close $f
+    set n [regsub -all {set Revision\s+"?[0-9]+"?} $text {set Revision "2101010000"} text]
+    incr n [regsub -all {core_revision \$Revision} $text {core_revision 2101010000} text]
+    if {$n == 0} { error "export_design failed ($err) and run_ippack.tcl has no revision to patch" }
+    set f [open $pack w]
+    puts -nonewline $f $text
+    close $f
+    note "export: hit the Xilinx date bug (AR 76960); repackaging with a patched revision ($n edits)"
+    if {[info exists ::env(XILINX_VIVADO)]} {
+        set vivado [file join $::env(XILINX_VIVADO) bin vivado]
+    } else {
+        set vivado vivado
+    }
+    if {$::tcl_platform(platform) eq "windows"} {
+        set cmd [list cmd /c [file nativename $vivado].bat -mode batch -notrace -source run_ippack.tcl]
+        if {![info exists ::env(XILINX_VIVADO)]} { set cmd [list cmd /c vivado -mode batch -notrace -source run_ippack.tcl] }
+    } else {
+        set cmd [list $vivado -mode batch -notrace -source run_ippack.tcl]
+    }
+    set here [pwd]
+    cd $ipdir
+    set rc [catch {exec {*}$cmd >@ stdout 2>@ stderr} perr]
+    cd $here
+    if {![file exists "$ipdir/component.xml"]} { error "repackaging failed: $perr" }
+}
+
 proc run_step {name body} {
     if {[catch {uplevel 1 $body} err]} {
         note "$name: FAILED ([string trim [lindex [split $err \n] 0]])"
@@ -80,7 +117,7 @@ run_step setup {
     set_part xc7z020clg400-1
     create_clock -period 10 -name default
     # Zynq-7000 HP ports are 32-bit: keep m_axi addresses 32-bit (one register per pointer in PYNQ).
-    if {[catch {config_interface -m_axi_addr64 false}]} { config_interface -m_axi_addr64=false }
+    if {[catch {config_interface -m_axi_addr64=false}]} { config_interface -m_axi_addr64 false }
 }
 
 if {$step in {csim fast all}} {
@@ -105,7 +142,7 @@ if {$step in {cosim all}} {
     note "cosim: PASS bit-exact on 2 traces x 14 layers through RTL (gate 3)"
 }
 if {$step in {export fast all}} {
-    run_step export { export_design -format ip_catalog }
+    run_step export { export_ip }
     if {![file exists "$sol/impl/ip/component.xml"]} {
         note "export: FAILED (no component.xml in $sol/impl/ip)"
         exit 1
