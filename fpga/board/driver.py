@@ -22,9 +22,9 @@ WINDOW = "hann"
 
 @dataclass
 class DenoiseResult:
-    denoised: np.ndarray      # (6000,) float32, standardized units
+    denoised: np.ndarray      # (6000,) float32, same units as the input trace
     unet_s: float             # U-Net time only
-    total_s: float            # standardize + STFT + U-Net + ISTFT
+    total_s: float            # STFT + U-Net + ISTFT
     saturated: int            # values clamped at +/-32767 in the last run (0 for the float path)
 
 
@@ -144,12 +144,8 @@ def check_trace(trace) -> np.ndarray:
     if not np.isfinite(x).all():
         raise ValueError("trace contains NaN or infinite values")
     if x.std() < 1e-12:
-        raise ValueError("trace is constant: cannot be standardized")
-    return x
-
-
-def standardize(x: np.ndarray) -> np.ndarray:
-    return ((x - x.mean()) / x.std()).astype(np.float32)
+        raise ValueError("trace is constant: nothing to denoise")
+    return x.astype(np.float32)
 
 
 def to_input(x: np.ndarray) -> np.ndarray:
@@ -165,6 +161,13 @@ def to_trace(y: np.ndarray) -> np.ndarray:
 
 
 class Denoiser:
+    """Denoises one 60 s trace (6000 samples at 100 Hz).
+
+    The trace must be in the units the model was trained in: noisy = clean + noise, where the clean
+    signal was standardized to zero mean and unit variance. The noisy trace is NOT re-standardized
+    (that would rescale the input away from what the model saw in training).
+    """
+
     def __init__(self, params_dir, engine):
         self.params_dir = Path(params_dir)
         self.p = load_params(self.params_dir)
@@ -181,7 +184,7 @@ class Denoiser:
 
     def denoise(self, trace) -> DenoiseResult:
         t0 = time.perf_counter()
-        x = to_input(standardize(check_trace(trace)))
+        x = to_input(check_trace(trace))
         x_q = int_ref.quantize_input(self.p, x)[0]
         t1 = time.perf_counter()
         y_q = self.run_unet_q(x_q)
@@ -192,7 +195,7 @@ class Denoiser:
     def denoise_float(self, trace) -> DenoiseResult:
         """ARM-only baseline: float32 numpy U-Net."""
         t0 = time.perf_counter()
-        x = to_input(standardize(check_trace(trace)))
+        x = to_input(check_trace(trace))
         t1 = time.perf_counter()
         y = run_unet_float(self.fp, x)
         t2 = time.perf_counter()
